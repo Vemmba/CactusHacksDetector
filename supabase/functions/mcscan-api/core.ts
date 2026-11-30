@@ -421,6 +421,12 @@ export function validateReport(input: unknown, ipHash: string, allowedHashes: st
           createdUtc: ts(f.createdUtc), modifiedUtc: ts(f.modifiedUtc), loadedLastSession: bool(f.loadedLastSession), source: str(f.source, 100),
         })),
       })),
+      disabledMods: arr(meta.disabledMods, 40).map(obj).map((d) => ({
+        file: str(d.file, 160), folder: str(d.folder, 200), kind: str(d.kind, 12), cls: str(d.class, 12), verdict: str(d.verdict, 100),
+        hacks: arr(d.hacks, 8).map((x) => str(x, 60)).filter((x) => !!x), sha1: hex(d.sha1, 40), modName: str(d.modName, 100), modId: str(d.modId, 100),
+        modrinth: str(d.modrinth, 100), renamedAfterLaunch: bool(d.renamedAfterLaunch), memoryChecked: bool(d.memoryChecked),
+        duplicateOf: str(d.duplicateOf, 160), modifiedUtc: ts(d.modifiedUtc),
+      })).filter((d) => !!d.file),
       timeline: arr(meta.timeline, 40).map(obj).map((e) => ({ time: ts(e.time), kind: str(e.kind, 20), what: str(e.what, 200), where: str(e.where, 160), source: str(e.source, 40) })),
     },
     ip_hash: ipHash,
@@ -717,7 +723,11 @@ export function decideAiCategory(state: AiScanState, results: any[], evidenceByF
     if (evidenceBacksCheat(ev)) return false;
     return !(res.verdict === 'CHEAT' && Number(res.cheating_score ?? res.score ?? 0) >= 85 && hasCapsEv(ev));
   };
-  const live = results.filter((res) => res && !legitIgnored(res));
+  const disabledIgnored = (res: any) => {
+    const ev = evidenceByFile[String(res.file)];
+    return !!(ev && ev.disabled === true);
+  };
+  const live = results.filter((res) => res && !legitIgnored(res) && !disabledIgnored(res));
   const cheats = live.filter((res) => res.verdict === 'CHEAT' && !isMinor(res));
   const hasCaps = (ev: Record<string, any> | undefined) => !!(ev && ev.profile && Array.isArray(ev.profile.capabilities) && ev.profile.capabilities.length > 0);
   const strongCheat = cheats.find((res) => {
@@ -1082,6 +1092,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
 
     if (!duplicate && rows.mods && rows.mods.length > 0) {
       const candidateMods = rows.mods.filter(isUnknownMod);
+      const disabledFiles = new Set<string>(((rows.scan.meta && (rows.scan.meta as any).disabledMods) || []).filter((d: any) => d && !d.renamedAfterLaunch).map((d: any) => String(d.file)));
       const profiles = rows.profiles || {};
 
       if (candidateMods.length > 0) {
@@ -1106,6 +1117,7 @@ export function createHandler(deps: Deps): (req: Request) => Promise<Response> {
               sourceTrust: m.source_trust || m.sourceTrust,
               hacks: modHacks.slice(0, 40).map((h: any) => ({ name: h.name, kind: h.kind, strength: h.strength, keybind: h.keybind, evidence: h.evidence })),
               findings: modFindings.slice(0, 40).map((f: any) => ({ rule: f.rule, detail: f.detail, severity: f.severity, category: f.category, where: f.where_text || f.where })),
+              disabled: disabledFiles.has(m.file),
               profile: profiles[m.sha256 || m.sha1 || m.file || 'unknown'] ?? null,
             },
           };

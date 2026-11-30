@@ -2022,15 +2022,12 @@ $SuspectMods = [ordered]@{
     'shouldersurfing' = 'Shoulder Surfing Reloaded'
     'perspectivemodredux' = 'Perspective Mod Redux'
     'perspective' = 'Perspective Mod Redux'
-    'freelook' = 'Freelook'
     'replaymod' = 'Replay Mod'
     'flashback' = 'Flashback'
     'shieldinfo' = 'Shield Info'
     'shieldstatus' = 'Shield Status'
     'shieldindicator' = 'Shield Indicator'
     'armorstatus' = 'Armor Status'
-    'armorhud' = 'Armor HUD'
-    'totemcounter' = 'Totem Counter'
     'crystalcounter' = 'Crystal Counter'
     'damageindicators' = 'Damage Indicators'
     'damageindicator' = 'Damage Indicators'
@@ -2188,6 +2185,19 @@ $LegitMods = [ordered]@{
     'replaymod' = 'Replay Mod'
     'reachdisplay' = 'Reach Display'
     'reachdisplaymod' = 'Reach Display'
+    'freelook' = 'Freelook'
+    'freelookmod' = 'Freelook'
+    'freelookfabric' = 'Freelook'
+    'armorhud' = 'Armor HUD'
+    'armorhudmod' = 'Armor HUD'
+    'armorhudpercentage' = 'Armor HUD Percentage'
+    'armorhudpercent' = 'Armor HUD Percentage'
+    'armorpercentage' = 'Armor HUD Percentage'
+    'totemcounter' = 'Totem Counter'
+    'totemcountermod' = 'Totem Counter'
+    'totemhighlighter' = 'Totem Highlighter'
+    'totemhighlight' = 'Totem Highlighter'
+    'totemhighlightermod' = 'Totem Highlighter'
 }
 
 function Get-LegitMod($Meta, [string]$FileName, [string]$ModrinthTitle) {
@@ -2242,6 +2252,9 @@ $DnsCheatRx  = New-Object Regex('(?i)(vape\.gg|wurstclient|wurst-client|liquidbo
 $DnsRemoteRx = New-Object Regex('(?i)(anydesk|teamviewer|rustdesk|parsec|splashtop|ultraviewer|logmein|screenconnect|ngrok)', 'Compiled')
 
 $MemClientTerms = @('meteorclient','meteordevelopment','wurstclient','liquidbounce','rusherhack','thunderhack','futureclient','aristois','pandaware','salhack','bleachhack','impactclient','doomsdayclient','raven-b','astolfo','novoline','chainlibs','phantom-refmap','LicenseCheckMixin')
+$script:MemExtraTerms = @()
+$script:InactiveTermMap = @{}
+$script:DisabledFiles = @{}
 $MemModuleTerms = @('killaura','crystalaura','triggerbot','autoclicker','aimassist','silentaim','cheststealer','anchormacro','autototem','autocrystal','jitterclick','bedaura')
 
 $CmdDefs = @(
@@ -2982,6 +2995,27 @@ function Test-KnownLoadedId([string]$Id, $KnownModIds) {
     return $false
 }
 
+$script:RootLibRx = '(?i)^(kotlin|kotlinx|javax|jakarta|org/(jetbrains|spongepowered|apache|objectweb|slf4j|yaml|intellij|lwjgl|joml|json|checkerframework|jspecify)|com/(google|mojang|llamalad7|electronwill|moandjiezana)|net/(fabricmc|minecraft|minecraftforge|neoforged|jodah)|io/(netty|github/llamalad7)|it/unimi|dev/(architectury|isxander)|me/shedaniel)/'
+
+function Get-ModClassRoot($Zip) {
+    $counts = @{}
+    foreach ($e in $Zip.Entries) {
+        $n = $e.FullName
+        if (-not $n.EndsWith('.class') -or $n -match '(?i)^(META-INF|module-info)') { continue }
+        if ($n -match $script:RootLibRx) { continue }
+        $parts = $n.Split('/')
+        if ($parts.Count -lt 3) { continue }
+        $take = 2
+        if ($parts[0] -in 'com', 'org', 'net', 'io', 'dev', 'me', 'de', 'fr', 'xyz', 'gg', 'club', 'cc', 'ru', 'cn', 'pl', 'uk', 'us' -and $parts.Count -ge 5) { $take = 3 }
+        $k = (($parts[0..($take - 1)]) -join '/') + '/'
+        if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
+    }
+    $best = $null; $bc = 0
+    foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bc) { $bc = $counts[$k]; $best = $k } }
+    if ($best -and $bc -ge 3 -and $best.Length -ge 10 -and $best -cmatch '^[\x20-\x7E]+$') { return $best }
+    return $null
+}
+
 function Test-VerifiedQuickClean($Zip, $Meta, [string]$FileName, [string]$Title) {
     $qPol = Get-PolicyMod $Meta $FileName $Title
     $qLegit = Get-LegitMod $Meta $FileName $Title
@@ -3010,9 +3044,10 @@ function Invoke-JarScan([IO.FileInfo]$File, $Hashes, $Modrinth) {
     $sha1 = $Hashes.Sha1
     $state = [pscustomobject]@{ NestedJars = 0; BytesScanned = 0; ClassesParsed = 0; Hacks = @{}; Keys = (New-Object System.Collections.Generic.List[object]); Nested = (New-Object System.Collections.Generic.List[object]) }
     $findings = New-Object System.Collections.Generic.List[object]
-    $meta = $null; $classCount = 0; $err = $null; $skipped = $false; $prof = $null; $resNames = $null
+    $meta = $null; $classCount = 0; $err = $null; $skipped = $false; $prof = $null; $resNames = $null; $classRoot = $null
 
     $verified = [bool]($Modrinth -and $sha1 -and $Modrinth.ContainsKey($sha1))
+    $inactive = ($File.Extension -in '.disabled', '.old', '.bak', '.duplicate', '.backup', '.off', '.orig', '.prev') -or ($File.Name -match '(?i)\.jar\.[a-z0-9_-]{1,12}$')
     $fs = $null; $zip = $null
     try {
         $fs = [IO.File]::Open($File.FullName, 'Open', 'Read', 'ReadWrite, Delete')
@@ -3030,12 +3065,12 @@ function Invoke-JarScan([IO.FileInfo]$File, $Hashes, $Modrinth) {
             $prof = $r.Prof
             $resNames = $r.Res
         }
+        if ($inactive -and $zip) { try { $classRoot = Get-ModClassRoot $zip } catch {} }
     } catch { $err = $_.Exception.Message }
     finally { if ($zip) { $zip.Dispose() }; if ($fs) { $fs.Dispose() } }
 
     $src = Get-DownloadSource $File.FullName
 
-    $inactive = ($File.Extension -in '.disabled', '.old', '.bak', '.duplicate', '.backup', '.off', '.orig', '.prev') -or ($File.Name -match '(?i)\.jar\.[a-z0-9_-]{1,12}$')
     $modrinthTitle = $null; if ($verified) { $modrinthTitle = [string]$Modrinth[$sha1].Project }
     $policy = Get-PolicyMod $meta $File.Name $modrinthTitle
     $legit = Get-LegitMod $meta $File.Name $modrinthTitle
@@ -3152,7 +3187,16 @@ function Invoke-JarScan([IO.FileInfo]$File, $Hashes, $Modrinth) {
     }
     if ($verified -and $verdict -notlike 'SUSPICIOUS (hack modules*' -and -not $policy) { $state.Hacks.Clear() }
 
+    $realVerdict = $verdict
     if ($inactive -and ($verdict -like 'CHEAT*')) { $verdict = 'SUSPICIOUS (inactive copy)' }
+    $activeName = $null; $disabledKind = $null
+    if ($inactive) {
+        $activeName = ($File.Name -replace '(?i)\.(disabled|old|bak|duplicate|backup|off|orig|prev)$', '')
+        $activeName = ($activeName -replace '(?i)(\.jar)\.[a-z0-9_-]{1,12}$', '$1')
+        if ($activeName -notmatch '(?i)\.jar$') { $activeName = $null }
+        $disabledKind = 'disabled'
+        if ($File.Extension -eq '.duplicate' -or $File.Name -match '(?i)(\(\d+\)|[ _-]copy)') { $disabledKind = 'duplicate' }
+    }
 
     $profile = $null
     if ($prof -and -not $verified -and (Get-ModClass ([pscustomobject]@{ Verdict = $verdict })) -in 'CLEAN', 'SUSPICIOUS') { $profile = New-ModProfile $prof $meta $resNames $state }
@@ -3180,6 +3224,15 @@ function Invoke-JarScan([IO.FileInfo]$File, $Hashes, $Modrinth) {
         Score        = $score
         Verdict      = $verdict
         Legit        = $legit
+        Inactive     = $inactive
+        Disabled     = ($inactive -and $verdict -notlike 'MALWARE*')
+        DisabledKind = $disabledKind
+        ActiveName   = $activeName
+        ClassRoot    = $classRoot
+        RealVerdict  = $realVerdict
+        RenamedAfterLaunch = $false
+        DuplicateOf  = $null
+        MemoryChecked = $false
         Hacks        = @($state.Hacks.Values | Sort-Object Kind, Name)
         Profile      = $profile
         Findings     = @($findings | ForEach-Object { [pscustomobject]@{ Severity = $_.Severity; Category = $_.Category; Rule = $_.Rule; Detail = (Limit-Text (Hide-User $_.Detail) 300); Where = (Limit-Text (Hide-User $_.Where) 200) } })
@@ -4135,17 +4188,19 @@ function Invoke-MemoryScan([int]$ProcId) {
     if ($NoMemory) { return $null }
     if (-not $script:Native) { return [pscustomobject]@{ Ok = $false; Note = 'native helper unavailable'; ClientHits = @(); ModuleHits = @(); ScannedMB = 0 } }
     if (-not [Environment]::Is64BitProcess) { return [pscustomobject]@{ Ok = $false; Note = 'needs 64-bit PowerShell'; ClientHits = @(); ModuleHits = @(); ScannedMB = 0 } }
-    $terms = [string[]]@($MemClientTerms + $MemModuleTerms)
+    $terms = [string[]]@($MemClientTerms + $MemModuleTerms + @($script:MemExtraTerms))
     $r = [CactusHacksDetector.MemScan]::Scan($ProcId, $terms, $MemoryScanSeconds, [long]3GB)
-    $ch = @(); $mh = @()
+    $ch = @(); $mh = @(); $eh = @{}
     if ($r.Hits) {
         foreach ($k in $r.Hits.Keys) {
             $row = [pscustomobject]@{ Term = $k; Count = $r.Hits[$k] }
-            if ($MemClientTerms -contains $k) { $ch += $row } else { $mh += $row }
+            if ($MemClientTerms -contains $k) { $ch += $row }
+            elseif ($MemModuleTerms -contains $k) { $mh += $row }
+            else { $eh[[string]$k] = [int]$r.Hits[$k] }
         }
     }
     $note = $r.Error; if ($r.TimedOut) { $note = 'time/size limit reached (partial scan)' }
-    [pscustomobject]@{ Ok = $r.Ok; Note = $note; ClientHits = $ch; ModuleHits = $mh; ScannedMB = [math]::Round($r.BytesScanned / 1MB) }
+    [pscustomobject]@{ Ok = $r.Ok; Note = $note; ClientHits = $ch; ModuleHits = $mh; ExtraHits = $eh; ScannedMB = [math]::Round($r.BytesScanned / 1MB) }
 }
 
 function Get-JvmReport {
@@ -5284,11 +5339,92 @@ function Apply-AiResultsToMods($Mods, $AiResults) {
 
 $StrongSystemRx = New-Object Regex('(?i)cheat[ -]?client|cheat mod|cheat-named|cheat/hack|hack[- ]module|hack client|game log mentions|injector|memory editor|auto-?clicker|console cheat adapter|macro / automation|macro scripts|clears event logs|event log was cleared|security log was cleared|history saving is switched off|deletes the usn|deletes prefetch|wipes shell history|edits file timestamps|tampers with windows defender', 'Compiled')
 
+function Set-InactiveMemTerms($Mods) {
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $ordered = New-Object System.Collections.Generic.List[string]
+    $script:InactiveTermMap = @{}
+    $activeIds = @{}; $activeSha = @{}
+    foreach ($m in $Mods) {
+        if ($m.Inactive) { continue }
+        if ($m.ModId) { $activeIds[([string]$m.ModId).ToLowerInvariant()] = $true }
+        if ($m.Sha1) { $activeSha[[string]$m.Sha1] = $true }
+    }
+    $add = {
+        param($t)
+        if ($t -and ([string]$t).Length -ge 4 -and ([string]$t) -cmatch '^[\x20-\x7E]+$' -and $set.Add([string]$t)) { $ordered.Add([string]$t) }
+    }
+    foreach ($m in $Mods) {
+        if (-not $m.Inactive) { continue }
+        if ($m.Sha1 -and $activeSha.ContainsKey([string]$m.Sha1)) { continue }
+        if ($ordered.Count -ge 90) { break }
+        $cls = Get-ModClass ([pscustomobject]@{ Verdict = $m.RealVerdict })
+        if ($cls -in 'VERIFIED', 'FP') { continue }
+        $a = [string]$m.ActiveName; $i = [string]$m.File; $r = [string]$m.ClassRoot
+        if ($r -and $m.ModId -and $activeIds.ContainsKey(([string]$m.ModId).ToLowerInvariant())) { $r = '' }
+        if (-not $a) { continue }
+        & $add $a; & $add $i; if ($r) { & $add $r }
+        $script:InactiveTermMap[[string]$m.LocalPath] = @{ Active = $a; Inactive = $i; Root = $r }
+    }
+    $script:MemExtraTerms = @($ordered.ToArray())
+}
+
+function Resolve-InactiveMods($Mods, $Jvm) {
+    $hits = @{}; $memOk = $false
+    foreach ($j in @($Jvm)) {
+        if ($j.Memory -and $j.Memory.Ok) {
+            $memOk = $true
+            if ($null -ne $j.Memory.ExtraHits) { foreach ($k in $j.Memory.ExtraHits.Keys) { $hits[[string]$k] = [int]$hits[[string]$k] + [int]$j.Memory.ExtraHits[$k] } }
+        }
+    }
+    $activeFile = @{}
+    foreach ($m in $Mods) { if (-not $m.Inactive -and $m.Sha1) { $activeFile[[string]$m.Sha1] = [string]$m.File } }
+    $out = New-Object System.Collections.Generic.List[object]
+    $script:DisabledFiles = @{}
+    foreach ($m in $Mods) {
+        if (-not $m.Inactive) { continue }
+        $realCls = Get-ModClass ([pscustomobject]@{ Verdict = $m.RealVerdict })
+        $dupOf = $null
+        if ($m.Sha1 -and $activeFile.ContainsKey([string]$m.Sha1)) { $dupOf = $activeFile[[string]$m.Sha1]; $m.DisabledKind = 'duplicate' }
+        $m.DuplicateOf = $dupOf
+        $renamed = $false; $checked = $false
+        if (-not $dupOf -and $memOk -and $script:InactiveTermMap.ContainsKey([string]$m.LocalPath)) {
+            $tm = $script:InactiveTermMap[[string]$m.LocalPath]
+            $checked = $true
+            $na = 0; $ni = 0; $nr = 0
+            if ($tm.Active) { $na = [int]$hits[[string]$tm.Active] }
+            if ($tm.Inactive) { $ni = [int]$hits[[string]$tm.Inactive] }
+            if ($tm.Root) { $nr = [int]$hits[[string]$tm.Root] }
+            if (($na - $ni) -gt 0 -or $nr -gt 0) { $renamed = $true }
+        }
+        $m.MemoryChecked = $checked
+        if ($renamed) {
+            $m.RenamedAfterLaunch = $true
+            $m.Disabled = $false
+            $sev = 'low'
+            if ($realCls -in 'CHEAT', 'MALWARE') { $sev = 'high' } elseif ($realCls -eq 'SUSPICIOUS') { $sev = 'medium' }
+            $m.Findings = @($m.Findings) + [pscustomobject]@{ Severity = $sev; Category = 'memory'; Rule = 'Mod was enabled in this game session, then renamed to disable it after launch (found in game memory)'; Detail = [string]$m.File; Where = [string]$m.File }
+            if ($realCls -in 'CHEAT', 'SUSPICIOUS') { $m.Verdict = [string]$m.RealVerdict }
+            if ($sev -eq 'high') { $m.Score = [math]::Min(100, [int]$m.Score + 25) }
+        } elseif ($m.Disabled) {
+            $script:DisabledFiles[[string]$m.File] = $true
+        }
+        $hn = @(@($m.Hacks) | Where-Object { $_ -and $_.Name -and $_.Kind -ne 'Keybind' } | Select-Object -First 8 | ForEach-Object { [string]$_.Name })
+        [void]$out.Add([ordered]@{
+            file = [string]$m.File; folder = [string]$m.Folder; kind = [string]$m.DisabledKind; 'class' = $realCls
+            verdict = (Limit-Text ([string]$m.RealVerdict) 100); hacks = $hn; sha1 = $m.Sha1; modName = $m.ModName; modId = $m.ModId
+            modrinth = $m.Modrinth; renamedAfterLaunch = $renamed; memoryChecked = $checked; duplicateOf = $dupOf; modifiedUtc = $m.ModifiedUtc
+        })
+        if ($out.Count -ge 40) { break }
+    }
+    return $out.ToArray()
+}
+
 function Get-Summary($Mods, $Jvm, $AiResults = @()) {
     $score = 0
-    $c = [ordered]@{ modsMalware = 0; modsCheat = 0; modsSuspicious = 0; modsFalsePositive = 0; modsVerified = 0; modsClean = 0; high = 0; medium = 0; low = 0; notes = 0 }
+    $c = [ordered]@{ modsDisabled = 0; modsMalware = 0; modsCheat = 0; modsSuspicious = 0; modsFalsePositive = 0; modsVerified = 0; modsClean = 0; high = 0; medium = 0; low = 0; notes = 0 }
     $reasons = New-Object System.Collections.Generic.List[object]
     foreach ($m in $Mods) {
+        if ($m.Disabled) { $c.modsDisabled++; continue }
         $cls = Get-ModClass $m
         $names = ((@($m.Hacks) | Where-Object { $_.Strength -notin 'weak', 'keybinding' } | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ')
         $extra = ''; if ($names) { $extra = " (hacks: $names)" }
@@ -5321,6 +5457,7 @@ function Get-Summary($Mods, $Jvm, $AiResults = @()) {
 
     $aiCheat = $null
     foreach ($ai in $AiResults) {
+        if ($script:DisabledFiles -and $script:DisabledFiles.ContainsKey([string]$ai.file)) { continue }
         if ($ai.verdict -eq 'CHEAT') {
             $c.modsCheat++
             $score += 40
@@ -5735,7 +5872,7 @@ function Show-Report($Summary, $Mods, $Jvm, $AiResults = @()) {
     } catch { Write-Host '   (the instance and timeline sections could not be shown on this PC)' -ForegroundColor DarkGray }
 
     Write-Section ('MODS  ({0} jar/file(s) checked)' -f @($Mods).Count)
-    $flagged = @($Mods | Where-Object { (Get-ModClass $_) -in 'MALWARE', 'CHEAT', 'SUSPICIOUS' } | Sort-Object { -[int]$_.Score })
+    $flagged = @($Mods | Where-Object { -not $_.Disabled -and (Get-ModClass $_) -in 'MALWARE', 'CHEAT', 'SUSPICIOUS' } | Sort-Object { -[int]$_.Score })
     $flagged = @($flagged | Group-Object { '{0}|{1}' -f $_.File, $_.Sha1 } | ForEach-Object { $_.Group[0] })
     $fp = @($Mods | Where-Object { (Get-ModClass $_) -eq 'FP' })
     if ($flagged.Count -eq 0) { Write-Line '  No flagged mods.' Green }
@@ -5767,7 +5904,7 @@ function Show-Report($Summary, $Mods, $Jvm, $AiResults = @()) {
     if ($fp.Count -gt 0) { Write-Line ('  {0} file(s) looked odd but their hash matches an official Modrinth download (probable false positive).' -f $fp.Count) DarkGray }
 
     $hackRows = New-Object System.Collections.Generic.List[object]
-    foreach ($m in $Mods) { foreach ($h in @($m.Hacks)) { if ($h) { [void]$hackRows.Add([pscustomobject]@{ Mod = $m.File; H = $h; Cls = (Get-ModClass $m); Path = $m.LocalPath; M = $m }) } } }
+    foreach ($m in $Mods) { if ($m.Disabled) { continue }; foreach ($h in @($m.Hacks)) { if ($h) { [void]$hackRows.Add([pscustomobject]@{ Mod = $m.File; H = $h; Cls = (Get-ModClass $m); Path = $m.LocalPath; M = $m }) } } }
     $shownRows = @($hackRows | Where-Object { $_.Cls -notin 'FP', 'VERIFIED' -and $_.H.Strength -ne 'weak' })
     Write-Section 'HACKS DETECTED  (module -> toggle key)'
     if ($shownRows.Count -eq 0) { Write-Line '  No hack modules identified.' Green }
@@ -6249,8 +6386,20 @@ function Invoke-Main {
 
     Write-Section 'SYSTEM FORENSICS'
     $jvm = @()
+    try { Set-InactiveMemTerms $mods } catch { $script:MemExtraTerms = @() }
     Invoke-Module 'Running game (JVM, DLLs, memory)' { $script:JvmResult = @(Get-JvmReport) }
     if ($script:JvmResult) { $jvm = @($script:JvmResult) }
+    $disabledMeta = @()
+    try { $disabledMeta = @(Resolve-InactiveMods $mods $jvm) } catch { $disabledMeta = @() }
+    if ($disabledMeta.Count -gt 0) {
+        $dFlag = @($disabledMeta | Where-Object { $_.renamedAfterLaunch -or $_['class'] -in 'CHEAT', 'SUSPICIOUS', 'MALWARE' })
+        Write-Host ''
+        Write-Line ('  {0} disabled / duplicate mod file(s) found ({1} flagged)' -f $disabledMeta.Count, $dFlag.Count) DarkGray
+        foreach ($d in $dFlag) {
+            if ($d.renamedAfterLaunch) { Write-Line ('    {0}: was ENABLED in this game session and renamed after launch ({1})' -f $d.file, $d['class']) Red }
+            else { Write-Line ('    {0}: disabled copy flagged as {1} (not loaded by the running game)' -f $d.file, $d['class']) Yellow }
+        }
+    }
 
     if (-not $ModsOnly) { Write-Host '  PHASE 3/3 -- deep system forensics' -ForegroundColor Cyan }
     if ($ModsOnly) { Write-Line '  -ModsOnly: system forensics skipped.' DarkYellow }
@@ -6304,6 +6453,7 @@ function Invoke-Main {
         scanTarget = $tgt
         instances = $instMeta
         timeline = $tlMeta
+        disabledMods = $disabledMeta
         deepTimeline = ($script:IsAdmin -and -not $ModsOnly)
         usernameCheck = $script:UsernameCheck
         previousScanUtc = $prevUtc
